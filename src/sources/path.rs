@@ -1114,6 +1114,14 @@ fn nested_paths(manifest: &Manifest) -> Vec<PathBuf> {
 }
 
 fn walk(path: &Path, callback: &mut dyn FnMut(&Path) -> CargoResult<bool>) -> CargoResult<()> {
+    walk_inner(path, true, callback)
+}
+
+fn walk_inner(
+    path: &Path,
+    is_root: bool,
+    callback: &mut dyn FnMut(&Path) -> CargoResult<bool>,
+) -> CargoResult<()> {
     if !callback(path)? {
         trace!("not processing {}", path.display());
         return Ok(());
@@ -1124,6 +1132,11 @@ fn walk(path: &Path, callback: &mut dyn FnMut(&Path) -> CargoResult<bool>) -> Ca
     let dirs = match fs::read_dir(path) {
         Ok(dirs) => dirs,
         Err(ref e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
+        // A subdirectory may be removed by another process after its parent was listed.
+        Err(ref e) if !is_root && e.kind() == io::ErrorKind::NotFound => {
+            debug!("skipping removed directory {}", path.display());
+            return Ok(());
+        }
         Err(e) => {
             let cx = format!("failed to read directory `{}`", path.display());
             let e = anyhow::Error::from(e);
@@ -1135,7 +1148,7 @@ fn walk(path: &Path, callback: &mut dyn FnMut(&Path) -> CargoResult<bool>) -> Ca
     for dir in dirs {
         let dir = dir?;
         if dir.file_type()?.is_dir() {
-            walk(&dir.path(), callback)?;
+            walk_inner(&dir.path(), false, callback)?;
         }
     }
     Ok(())
@@ -1238,19 +1251,15 @@ mod tests {
         fs::create_dir(&b).unwrap();
 
         let mut visited = Vec::new();
-        let err = walk(root.path(), &mut |dir| {
+        walk(root.path(), &mut |dir| {
             if dir == a {
                 fs::remove_dir(&b).unwrap();
             }
             visited.push(dir.to_path_buf());
             Ok(true)
         })
-        .unwrap_err();
+        .unwrap();
 
-        assert!(
-            err.to_string().starts_with("failed to read directory"),
-            "{err:?}"
-        );
         assert_eq!(visited, [root.path().to_path_buf(), a, b]);
     }
 
