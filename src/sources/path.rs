@@ -1224,3 +1224,45 @@ fn read_nested_packages(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn walk_skips_subdirectory_removed_during_walk() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+
+        let mut visited = Vec::new();
+        let err = walk(root.path(), &mut |dir| {
+            if dir == a {
+                fs::remove_dir(&b).unwrap();
+            }
+            visited.push(dir.to_path_buf());
+            Ok(true)
+        })
+        .unwrap_err();
+
+        assert!(
+            err.to_string().starts_with("failed to read directory"),
+            "{err:?}"
+        );
+        assert_eq!(visited, [root.path().to_path_buf(), a, b]);
+    }
+
+    #[test]
+    fn walk_errors_on_missing_root() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing");
+
+        let err = walk(&missing, &mut |_| Ok(true)).unwrap_err();
+        assert!(
+            err.to_string().starts_with("failed to read directory"),
+            "{err:?}"
+        );
+    }
+}
